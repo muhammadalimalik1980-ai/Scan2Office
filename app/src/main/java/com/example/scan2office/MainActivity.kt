@@ -95,12 +95,24 @@ Mark unreadable words as [?]."""
     val body = JSONObject()
       .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
       .put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
-    val c = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent").openConnection() as HttpURLConnection
-    c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 30000; c.readTimeout = 180000
-    c.setRequestProperty("x-goog-api-key", apiKey)
-    c.setRequestProperty("content-type", "application/json")
-    c.outputStream.use { it.write(body.toString().toByteArray()) }
-    if (c.responseCode != 200) error("${c.responseCode}: ${c.errorStream?.bufferedReader()?.readText()}")
+    // try each model in turn while Google reports busy or rate-limited
+    val models = listOf("gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
+    var found: HttpURLConnection? = null
+    var problem = ""
+    for ((i, model) in models.withIndex()) {
+      runOnUiThread { status.text = "Reading the page… (try ${i + 1} of ${models.size})" }
+      val c = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent").openConnection() as HttpURLConnection
+      c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 30000; c.readTimeout = 180000
+      c.setRequestProperty("x-goog-api-key", apiKey)
+      c.setRequestProperty("content-type", "application/json")
+      c.outputStream.use { it.write(body.toString().toByteArray()) }
+      val code = c.responseCode
+      if (code == 200) { found = c; break }
+      problem = "$code: ${c.errorStream?.bufferedReader()?.readText()}"
+      if (code !in listOf(404, 429, 500, 503)) break
+      if (i < models.lastIndex) Thread.sleep(3000L * (i + 1))
+    }
+    val c = found ?: error(problem)
     val reply = JSONObject(c.inputStream.bufferedReader().readText())
     val first = reply.getJSONArray("candidates").getJSONObject(0)
     if (first.optString("finishReason") == "MAX_TOKENS") error("Page too long. Photograph it in two parts.")
