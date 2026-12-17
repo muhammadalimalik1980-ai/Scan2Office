@@ -85,11 +85,49 @@ object Office {
       mapOf("xl/workbook.xml" to "spreadsheetml.sheet.main", "xl/worksheets/sheet1.xml" to "spreadsheetml.worksheet"))
   }
 
+  private fun slidePara(line: String, align: String, bold: Boolean, size: Int): String {
+    val al = when (align) { "center" -> "ctr"; "right" -> "r"; else -> if (rtl(line)) "r" else "l" }
+    return "<a:p><a:pPr algn=\"$al\" rtl=\"${if (rtl(line)) 1 else 0}\"/><a:r><a:rPr sz=\"$size\" b=\"${if (bold) 1 else 0}\"/><a:t>${esc(line)}</a:t></a:r></a:p>"
+  }
+
+  private fun frame(t: List<List<String>>, y: Int): String {
+    val n = t.maxOfOrNull { it.size } ?: 0
+    if (n == 0) return ""
+    val line = listOf("lnL", "lnR", "lnT", "lnB").joinToString("") { "<a:$it w=\"12700\"><a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill></a:$it>" }
+    val body = t.joinToString("") { row ->
+      "<a:tr h=\"370000\">" + (0 until n).joinToString("") {
+        "<a:tc><a:txBody><a:bodyPr/>" + slidePara(row.getOrElse(it) { "" }, "left", false, 1400) + "</a:txBody><a:tcPr>$line</a:tcPr></a:tc>"
+      } + "</a:tr>"
+    }
+    val dir = if (t.any { r -> r.any { rtl(it) } }) " rtl=\"1\"" else ""
+    return "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"3\" name=\"Table\"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>" +
+      "<p:xfrm><a:off x=\"457200\" y=\"$y\"/><a:ext cx=\"11277600\" cy=\"${370000 * t.size}\"/></p:xfrm>" +
+      "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\"><a:tbl><a:tblPr$dir/><a:tblGrid>" +
+      "<a:gridCol w=\"${11277600 / n}\"/>".repeat(n) + "</a:tblGrid>$body</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+  }
+
   private fun pptx(blocks: List<JSONObject>): ByteArray {
-    val slides = mutableListOf(mutableListOf<JSONObject>())
-    blocks.forEach { if (it.optString("kind") == "page") slides.add(mutableListOf()) else slides.last().add(it) }
-    slides.removeAll { it.isEmpty() }
-    if (slides.isEmpty()) slides.add(mutableListOf())
+    // each table gets its own slide (12 rows each), titled by a heading just before it
+    val slides = mutableListOf<List<JSONObject>>()
+    var cur = mutableListOf<JSONObject>()
+    fun flush() { if (cur.isNotEmpty()) slides.add(cur); cur = mutableListOf() }
+    blocks.forEach { b ->
+      when (b.optString("kind")) {
+        "page" -> flush()
+        "table" -> {
+          val title = cur.lastOrNull()?.takeIf { it.optString("kind") == "heading" }
+          if (title != null) cur.removeAt(cur.lastIndex)
+          flush()
+          rows(b).chunked(12).forEach { part ->
+            val t = JSONObject().put("kind", "table").put("rows", JSONArray(part.map { JSONArray(it) }))
+            slides.add(listOfNotNull(title, t))
+          }
+        }
+        else -> cur.add(b)
+      }
+    }
+    flush()
+    if (slides.isEmpty()) slides.add(emptyList())
     val color = listOf("dk1" to "000000", "lt1" to "FFFFFF", "dk2" to "1F1F1F", "lt2" to "EEEEEE", "accent1" to "4472C4", "accent2" to "ED7D31",
       "accent3" to "A5A5A5", "accent4" to "FFC000", "accent5" to "5B9BD5", "accent6" to "70AD47", "hlink" to "0563C1", "folHlink" to "954F72")
       .joinToString("") { "<a:${it.first}><a:srgbClr val=\"${it.second}\"/></a:${it.first}>" }
@@ -110,18 +148,18 @@ object Office {
     val types = mutableMapOf("ppt/presentation.xml" to "presentationml.presentation.main", "ppt/theme/theme1.xml" to "theme",
       "ppt/slideMasters/slideMaster1.xml" to "presentationml.slideMaster", "ppt/slideLayouts/slideLayout1.xml" to "presentationml.slideLayout")
     slides.forEachIndexed { i, slide ->
-      val text = slide.joinToString("") { b ->
-        val lines = if (b.optString("kind") == "table") rows(b).map { it.joinToString("   |   ") } else b.optString("text").split("\n")
+      val table = slide.firstOrNull { it.optString("kind") == "table" }
+      val text = slide.filter { it !== table }.joinToString("") { b ->
         val h = b.optString("kind") == "heading"
-        lines.joinToString("") { line ->
-          val al = when (b.optString("align")) { "center" -> "ctr"; "right" -> "r"; else -> if (rtl(line)) "r" else "l" }
-          "<a:p><a:pPr algn=\"$al\" rtl=\"${if (rtl(line)) 1 else 0}\"/><a:r><a:rPr sz=\"${if (h) 3200 else 1800}\" b=\"${if (h || b.optBoolean("bold")) 1 else 0}\"/><a:t>${esc(line)}</a:t></a:r></a:p>"
-        }
-      }.ifEmpty { "<a:p/>" }
+        b.optString("text").split("\n").joinToString("") { slidePara(it, b.optString("align"), h || b.optBoolean("bold"), if (h) 3200 else 1800) }
+      }
+      val height = if (table == null) 5943600 else 900000
+      val box = if (text.isEmpty()) "" else "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Text\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr>" +
+        "<p:spPr><a:xfrm><a:off x=\"457200\" y=\"457200\"/><a:ext cx=\"11277600\" cy=\"$height\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>" +
+        "<p:txBody><a:bodyPr wrap=\"square\"><a:normAutofit/></a:bodyPr>$text</p:txBody></p:sp>"
+      val grid = if (table == null) "" else frame(rows(table), if (text.isEmpty()) 457200 else 1500000)
       val name = "ppt/slides/slide${i + 1}.xml"
-      files[name] = "<p:sld $P><p:cSld><p:spTree>$TREE<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Text\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr>" +
-        "<p:spPr><a:xfrm><a:off x=\"457200\" y=\"457200\"/><a:ext cx=\"11277600\" cy=\"5943600\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>" +
-        "<p:txBody><a:bodyPr wrap=\"square\"><a:normAutofit/></a:bodyPr>$text</p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+      files[name] = "<p:sld $P><p:cSld><p:spTree>$TREE$box$grid</p:spTree></p:cSld></p:sld>"
       files["ppt/slides/_rels/slide${i + 1}.xml.rels"] = rels("slideLayout" to "../slideLayouts/slideLayout1.xml")
       types[name] = "presentationml.slide"
     }

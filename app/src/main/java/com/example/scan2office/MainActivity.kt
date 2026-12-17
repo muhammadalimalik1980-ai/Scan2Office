@@ -17,6 +17,8 @@ class MainActivity : Activity() {
   private lateinit var key: EditText
   private var result: ByteArray? = null
   private var scanned: JSONArray? = null
+  private var busy = false
+  private lateinit var append: CheckBox
   private val photo by lazy { File(cacheDir, "photo.jpg") }
   private val photoUri by lazy { FileProvider.getUriForFile(this, "$packageName.files", photo) }
 
@@ -34,6 +36,8 @@ class MainActivity : Activity() {
       setOnClickListener { prefs.edit().putString("g", key.text.toString().trim()).apply(); run() }
     }
     box.addView(key)
+    append = CheckBox(this).apply { text = "Add next scan as a new page" }
+    box.addView(append)
     box.addView(button("Take photo") {
       startActivityForResult(Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
         .putExtra(android.provider.MediaStore.EXTRA_OUTPUT, photoUri)
@@ -45,6 +49,7 @@ class MainActivity : Activity() {
     listOf("Word" to "docx", "Excel" to "xlsx", "PowerPoint" to "pptx").forEach { (name, type) ->
       box.addView(button("Save as $name") { save(type) })
     }
+    box.addView(button("Share (WhatsApp etc.)") { share() })
     box.addView(status)
     setContentView(ScrollView(this).apply { addView(box) })
   }
@@ -68,8 +73,24 @@ class MainActivity : Activity() {
       .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, "scan.$type"), 3)
   }
 
+  private fun share() {
+    val blocks = scanned ?: run { status.text = "Scan a page first."; return }
+    val types = listOf("docx" to "wordprocessingml.document", "xlsx" to "spreadsheetml.sheet", "pptx" to "presentationml.presentation")
+    android.app.AlertDialog.Builder(this).setTitle("Share as")
+      .setItems(arrayOf("Word", "Excel", "PowerPoint")) { _, i ->
+        val (ext, mime) = types[i]
+        val file = File(cacheDir, "scan.$ext").apply { writeBytes(Office.build(ext, blocks)) }
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+        val send = Intent(Intent.ACTION_SEND).setType("application/vnd.openxmlformats-officedocument.$mime")
+          .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(Intent.createChooser(send, "Share file"))
+      }.show()
+  }
+
   private fun convert(uri: Uri) {
-    scanned = null
+    if (busy) { status.text = "Still reading the last page. Please wait."; return }
+    busy = true
+    val add = append.isChecked
     status.text = "Reading the page…"
     val apiKey = key.text.toString().trim()
     Thread {
@@ -78,11 +99,16 @@ class MainActivity : Activity() {
         val type = doc.getString("type").let { if (it in listOf("xlsx", "pptx")) it else "docx" }
         val blocks = doc.getJSONArray("blocks")
         runOnUiThread {
-          scanned = blocks
+          busy = false
+          val old = scanned
+          if (add && old != null) {
+            old.put(JSONObject().put("kind", "page"))
+            for (i in 0 until blocks.length()) old.put(blocks.get(i))
+          } else scanned = blocks
           val best = when (type) { "xlsx" -> "Excel"; "pptx" -> "PowerPoint"; else -> "Word" }
           status.text = "Done. Tap a Save button ($best suits this page)."
         }
-      } catch (e: Exception) { runOnUiThread { status.text = "Error: ${e.message}" } }
+      } catch (e: Exception) { runOnUiThread { busy = false; status.text = "Error: ${e.message}" } }
     }.start()
   }
 
