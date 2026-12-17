@@ -16,6 +16,7 @@ class MainActivity : Activity() {
   private lateinit var status: TextView
   private lateinit var key: EditText
   private var result: ByteArray? = null
+  private var scanned: JSONArray? = null
   private val photo by lazy { File(cacheDir, "photo.jpg") }
   private val photoUri by lazy { FileProvider.getUriForFile(this, "$packageName.files", photo) }
 
@@ -41,8 +42,11 @@ class MainActivity : Activity() {
     box.addView(button("Choose image") {
       startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), 2)
     })
+    listOf("Word" to "docx", "Excel" to "xlsx", "PowerPoint" to "pptx").forEach { (name, type) ->
+      box.addView(button("Save as $name") { save(type) })
+    }
     box.addView(status)
-    setContentView(box)
+    setContentView(ScrollView(this).apply { addView(box) })
   }
 
   override fun onActivityResult(req: Int, res: Int, data: Intent?) {
@@ -57,18 +61,26 @@ class MainActivity : Activity() {
     }
   }
 
+  private fun save(type: String) {
+    val blocks = scanned ?: run { status.text = "Scan a page first."; return }
+    result = Office.build(type, blocks)
+    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+      .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, "scan.$type"), 3)
+  }
+
   private fun convert(uri: Uri) {
+    scanned = null
     status.text = "Reading the page…"
     val apiKey = key.text.toString().trim()
     Thread {
       try {
         val doc = read(uri, apiKey)
         val type = doc.getString("type").let { if (it in listOf("xlsx", "pptx")) it else "docx" }
-        result = Office.build(type, doc.getJSONArray("blocks"))
+        val blocks = doc.getJSONArray("blocks")
         runOnUiThread {
-          status.text = "Done. Choose where to save."
-          startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, "scan.$type"), 3)
+          scanned = blocks
+          val best = when (type) { "xlsx" -> "Excel"; "pptx" -> "PowerPoint"; else -> "Word" }
+          status.text = "Done. Tap a Save button ($best suits this page)."
         }
       } catch (e: Exception) { runOnUiThread { status.text = "Error: ${e.message}" } }
     }.start()
