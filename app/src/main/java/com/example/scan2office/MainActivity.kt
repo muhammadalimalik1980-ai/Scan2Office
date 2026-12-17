@@ -19,6 +19,7 @@ class MainActivity : Activity() {
   private var scanned: JSONArray? = null
   private var busy = false
   private lateinit var append: CheckBox
+  private lateinit var fast: CheckBox
   private val photo by lazy { File(cacheDir, "photo.jpg") }
   private val photoUri by lazy { FileProvider.getUriForFile(this, "$packageName.files", photo) }
 
@@ -38,6 +39,9 @@ class MainActivity : Activity() {
     box.addView(key)
     append = CheckBox(this).apply { text = "Add next scan as a new page" }
     box.addView(append)
+    fast = CheckBox(this).apply { text = "Fast mode (best for printed text)"; isChecked = prefs.getBoolean("f", false) }
+    fast.setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("f", on).apply() }
+    box.addView(fast)
     box.addView(button("Take photo") {
       startActivityForResult(Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
         .putExtra(android.provider.MediaStore.EXTRA_OUTPUT, photoUri)
@@ -91,11 +95,12 @@ class MainActivity : Activity() {
     if (busy) { status.text = "Still reading the last page. Please wait."; return }
     busy = true
     val add = append.isChecked
+    val quick = fast.isChecked
     status.text = "Reading the page…"
     val apiKey = key.text.toString().trim()
     Thread {
       try {
-        val doc = read(uri, apiKey)
+        val doc = read(uri, apiKey, quick)
         val type = doc.getString("type").let { if (it in listOf("xlsx", "pptx")) it else "docx" }
         val blocks = doc.getJSONArray("blocks")
         runOnUiThread {
@@ -112,7 +117,7 @@ class MainActivity : Activity() {
     }.start()
   }
 
-  private fun read(uri: Uri, apiKey: String): JSONObject {
+  private fun read(uri: Uri, apiKey: String, quick: Boolean): JSONObject {
     val bmp = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { d, info, _ ->
       val s = minOf(1f, 2000f / maxOf(info.size.width, info.size.height))
       d.setTargetSize((info.size.width * s).toInt(), (info.size.height * s).toInt())
@@ -134,7 +139,8 @@ Mark unreadable words as [?]."""
       .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
       .put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
     // try each model in turn while Google reports busy or rate-limited
-    val models = listOf("gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
+    val models = if (quick) listOf("gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash")
+      else listOf("gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
     var found: HttpURLConnection? = null
     var problem = ""
     for ((i, model) in models.withIndex()) {
